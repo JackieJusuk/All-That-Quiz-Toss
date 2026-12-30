@@ -543,6 +543,9 @@ const WEEKLY_AWARD_POINTS = [100, 50, 20];
 // 남은 수 = 5 + 5 × 오늘 광고 시청 수 − 오늘 푼 문제 수. 별도 테이블 없이 기존 기록(ad_views, used_questions)으로 계산한다.
 const FREE_QUIZZES_PER_DAY = 5;
 const QUIZZES_PER_AD = 5;
+// 광고 게이트 스위치(§3.32): 당분간 꺼 둔다 — 광고 없이 퀴즈를 계속 풀 수 있다.
+// 다시 켜려면 Render 환경변수 AD_GATE=on (앱을 새로 올릴 필요 없음).
+const AD_GATE_ENABLED = process.env.AD_GATE === 'on';
 const quizRemainingFrom = (todayAds, todayAnswered) =>
   Math.max(0, FREE_QUIZZES_PER_DAY + QUIZZES_PER_AD * todayAds - todayAnswered);
 
@@ -782,8 +785,11 @@ async function computeUserStats(userKey) {
     totalCorrect, streak, points, streakBonusDays: STREAK_BONUS_DAYS, daysToNextStreakBonus, badges,
     referralCount: n('ref_as_referrer'), todayTopicScores, todayOtherScores, todayTotalPoints, categoryScores,
     // 오늘 남은 퀴즈 수(광고 없이 풀 수 있는 수)와 정책 값 — 앱이 화면 문구와 광고 안내에 쓴다
-    quizRemaining: quizRemainingFrom(todayAdCount,
-      Object.values(todayTopicScores).reduce((sum, t) => sum + t.correct + t.wrong, 0)),
+    // 게이트가 꺼져 있으면 quizRemaining을 아예 보내지 않는다 — 앱은 이 값이 없으면 막지 않으므로
+    // 이미 배포된 앱에도 바로 적용된다.
+    adGate: AD_GATE_ENABLED,
+    ...(AD_GATE_ENABLED ? { quizRemaining: quizRemainingFrom(todayAdCount,
+      Object.values(todayTopicScores).reduce((sum, t) => sum + t.correct + t.wrong, 0)) } : {}),
     freeQuizzesPerDay: FREE_QUIZZES_PER_DAY, quizzesPerAd: QUIZZES_PER_AD,
     daysToNextWeeklyAward: daysUntilNextWeeklyAwardKST(),
   };
@@ -964,8 +970,7 @@ app.post('/api/questions', async (req, res) => {
   const difficulty = ['easy', 'medium', 'hard'].includes(body.difficulty) ? body.difficulty : 'medium';
 
   try {
-    const consumed = await consumeOneAdTicket(userKey);
-    if (!consumed) {
+    if (AD_GATE_ENABLED && !(await consumeOneAdTicket(userKey))) {
       res.status(403).json({ error: 'ad_required' });
       return;
     }
@@ -1002,7 +1007,7 @@ app.post('/api/questions/answer', async (req, res) => {
   try {
     // 이용권 방식 앱(quizMode: 'credits', 2026-10-18~)은 오늘 남은 퀴즈가 없으면 기록하지 않는다.
     // 이전 버전 앱(문제풀이권 방식)은 이 값을 보내지 않으므로 기존처럼 기록한다(구버전 사용자 경험을 깨지 않기 위해).
-    if (body.quizMode === 'credits') {
+    if (AD_GATE_ENABLED && body.quizMode === 'credits') {
       const today = todayKST();
       const [{ count: ads, error: adErr }, { count: answered, error: ansErr }] = await Promise.all([
         supabase.from('ad_views').select('id', { count: 'exact', head: true }).eq('user_key', userKey).eq('viewed_date', today),
